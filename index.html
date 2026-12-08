@@ -1,0 +1,815 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Bottle Queue</title>
+<style>
+  :root { font:100%/1.5 system-ui,sans-serif; color:#192734; background:#f5f7fa; }
+  * { box-sizing:border-box; }
+  body { margin:0; }
+  main { max-width:82rem; margin:auto; padding:clamp(1rem,4vw,2.5rem); }
+  h1,h2,h3,p,figure { margin:0; }
+  h1 { font-size:clamp(2rem,5vw,3.25rem); letter-spacing:-.045em; }
+  h2 { font-size:1.35rem; }
+  h3 { font-size:1rem; }
+  header,.heading,.form-actions { display:flex; justify-content:space-between; align-items:center; gap:.75rem; flex-wrap:wrap; }
+  .panel { background:white; border:1px solid #dce4eb; border-radius:.85rem; margin-top:1rem; overflow:hidden; }
+  .heading,.panel-body { padding:1rem 1.15rem; }
+  .muted { color:#4e6071; }
+  button,input,select { font:inherit; }
+  button,summary { cursor:pointer; border:1px solid #b9c9d4; color:inherit; background:white; border-radius:.55rem; padding:.42rem .65rem; font-weight:650; }
+  button:hover { border-color:#235e78; }
+  :focus-visible { outline:3px solid #346fdb; outline-offset:3px; }
+  .primary { background:#185c68; color:white; border-color:#185c68; }
+  details { position:relative; }
+  summary { list-style:none; }
+  summary::-webkit-details-marker { display:none; }
+  .station-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(9rem,1fr)); gap:.65rem; margin-top:.7rem; }
+  .station { padding:.65rem; border-radius:.7rem; background:#f2f6f8; text-align:center; }
+  .station strong { display:block; font-size:1.35rem; }
+  .station .station-total.has-bottles { color:#a12536; }
+  .station.caps-station { background:#f0ebf8; }
+  .pile { min-height:3.5rem; max-width:7rem; margin:.1rem auto .35rem; display:flex; align-content:end; justify-content:center; align-items:end; flex-wrap:wrap; gap:.15rem; }
+  .pile span { display:block; background:#a6d6d9; border:2px solid #397987; width:.9rem; height:1.3rem; border-radius:.28rem; position:relative; margin-top:.36rem; transform:rotate(-7deg); }
+  .pile span:nth-child(even) { transform:rotate(8deg); background:#c6e5e7; }
+  .pile span::before { content:""; position:absolute; width:.46rem; height:.24rem; background:#397987; border-radius:.12rem; top:-.32rem; left:.08rem; }
+  .wash-start .primary { margin-top:.65rem; }
+  .station-counts { display:flex; flex-wrap:wrap; justify-content:center; gap:.35rem .7rem; margin:.25rem 0 .1rem; }
+  .station-counts label { display:inline-flex; align-items:center; gap:.3rem; width:auto; margin:0; font-size:.82rem; color:#45576a; white-space:nowrap; }
+  .station-counts input { width:4.6rem; padding:.22rem .35rem; margin:0; }
+  .station-counts input::placeholder { color:#596776; }
+  .station small { font-size:.82rem; color:#45576a; }
+  .station-grid { grid-template-columns:repeat(auto-fit,minmax(min(100%,15rem),1fr)); align-items:start; }
+  .station { padding:.9rem; }
+  .station details { margin-top:.7rem; text-align:left; }
+  .station summary { text-align:center; font-size:.88rem; }
+  .station details[open] summary { margin-bottom:.45rem; }
+  .oven-cycles { margin-top:.7rem; text-align:left; }
+  .oven-cycles h4 { margin:0 0 .35rem; font-size:.88rem; }
+  .station-row { display:grid; gap:.35rem; border-top:1px solid #d7e0e7; padding:.6rem 0; }
+  .station-row strong { font-size:.95rem; }
+  .station-row button { justify-self:start; }
+  .station-caption { display:block; margin-top:.35rem; }
+  .station > .primary { margin-top:.6rem; }
+  .station button:disabled { cursor:default; opacity:.65; }
+  .station a { color:#185c68; }
+  .caps-summary { margin:.45rem 0; }
+  .caps-summary strong { display:inline; }
+  .cap-status { font-weight:650; }
+  fieldset { border:1px solid #b9c9d4; border-radius:.4rem; margin:.8rem 0; }
+  fieldset label { display:flex; align-items:start; gap:.45rem; }
+  fieldset input { width:auto; }
+  .label-copy { border:1px solid #b9c9d4; border-radius:.4rem; padding:.65rem; margin:.7rem 0; }
+
+  dialog { border:1px solid #b9c9d4; border-radius:.8rem; width:min(26rem,calc(100% - 2rem)); color:inherit; }
+  dialog::backdrop { background:#162b405e; }
+  label,input,select { display:block; width:100%; }
+  label { margin:.8rem 0; }
+  input,select { padding:.45rem; border:1px solid #b9c9d4; border-radius:.4rem; margin-top:.25rem; }
+  [hidden] { display:none !important; }
+</style>
+</head>
+<body>
+<main>
+  <header><h1>Bottle Queue</h1></header>
+  <section class="panel" aria-labelledby="stations-title">
+    <div class="heading"><h2 id="stations-title">Bottles by station</h2><p class="muted">Oven limits per cycle · 180 × 100 mL · 70 × 500 mL</p></div>
+    <div class="panel-body"><div class="station-grid" id="stations"></div></div>
+  </section>
+  <p id="storage" class="muted" hidden>Changes are available for this session only.</p>
+</main>
+<dialog id="entry" aria-labelledby="entry-title">
+  <form id="entry-form">
+    <h2 id="entry-title"></h2>
+    <div id="fields"></div>
+    <div class="form-actions">
+      <button id="cancel" type="button">Cancel</button>
+      <button class="primary" id="submit" type="submit">Save</button>
+    </div>
+  </form>
+</dialog>
+<script>
+
+
+  const storageKey = 'bottle-queue-bins-v1';
+  const capacity = { 100:180, 500:70 };
+  const washQueueCounts = {100:1141,500:928};
+  const byId = (id) => document.getElementById(id);
+  const number = new Intl.NumberFormat();
+  const openingRecords = [{id:'opening-washed-270',type:'opening-washed',quantity:270}];
+  const depyroResetId = 'depyro-reset-2026-12-08';
+  let records = openingRecords;
+  try {
+    const saved = JSON.parse(localStorage.getItem(storageKey));
+    if (Array.isArray(saved)) records = saved;
+    if (!records.some((item) => item.id === depyroResetId)) {
+      records = records.map((item) => {
+        if (item.type !== 'bottle') return item;
+        const pending = stationCounts(item).cap;
+        return pending > 0
+          ? {...item,quantity:item.quantity-pending,clearedDepyroQty:pending}
+          : item;
+      });
+      // Save the marker with the queue so later COP entries survive a reload.
+      records.push({id:depyroResetId,type:'migration'});
+      localStorage.setItem(storageKey,JSON.stringify(records));
+    }
+  } catch {
+    byId('storage').hidden = false;
+  }
+
+  const dialog = byId('entry');
+  const fields = byId('fields');
+  let submitEntry;
+  let returnFocus;
+  let dryTimer;
+  const dateAndTime = new Intl.DateTimeFormat(undefined,{dateStyle:'medium',timeStyle:'short'});
+
+
+  function nextWash() {
+    const last = Math.max(45, ...records.map((item) => Number((item.label || '').match(/^(?:BIN-|WASH-)(\d+)$/)?.[1]) || 0));
+    return 'WASH-' + String(last + 1).padStart(3,'0');
+  }
+
+  function save() {
+    try {
+      localStorage.setItem(storageKey, JSON.stringify(records));
+    } catch {
+      byId('storage').hidden = false;
+    }
+    render();
+  }
+
+  function update(item, changes) {
+    records = records.map((current) => current.id === item.id ? { ...current, ...changes } : current);
+    save();
+  }
+
+  function el(tag, text, className) {
+    const node = document.createElement(tag);
+    if (text !== undefined) node.textContent = text;
+    if (className) node.className = className;
+    return node;
+  }
+
+  function button(text, run, className) {
+    const node = el('button',text,className);
+    node.type = 'button';
+    node.addEventListener('click',run);
+    return node;
+  }
+
+  function field(text, name, attrs = {}) {
+    const label = el('label',text);
+    const input = el('input');
+    Object.assign(input,{name,required:true},attrs);
+    label.append(input);
+    fields.append(label);
+    return input;
+  }
+
+  function ask(title, action, configure) {
+    returnFocus = document.activeElement;
+    fields.replaceChildren();
+    byId('entry-title').textContent = title;
+    byId('submit').textContent = action;
+    submitEntry = configure();
+    dialog.showModal();
+    fields.querySelector('select, input')?.focus();
+  }
+
+  function requireText(input, message) {
+    input.setCustomValidity(input.value.trim() ? '' : message);
+    input.addEventListener('input', () => input.setCustomValidity(''), {once:true});
+    return input.reportValidity();
+  }
+
+  function newWash() {
+    ask('New wash cycle','Record wash cycle',() => {
+      const sizeLabel = el('label','Bottle size');
+      const size = el('select');
+      for (const value of [100,500]) {
+        const option = el('option',value+' mL');
+        option.value = value;
+        size.append(option);
+      }
+      sizeLabel.append(size);
+      fields.append(sizeLabel);
+      const lot = field('Vendor lot ID','vendorLot',{maxLength:100});
+      const quantity = field('Bottles washed','quantity',{type:'number',min:1,max:999999,step:1});
+      return () => {
+        if (!requireText(lot,'Enter the vendor lot ID.')) return false;
+        const label = nextWash();
+        records = [...records,{id:label,label,type:'bottle',size:Number(size.value),quantity:quantity.valueAsNumber,vendorLot:lot.value.trim(),stage:'oven',labeled:0}];
+        save();
+        return true;
+      };
+    });
+  }
+
+  function awaiting(item) {
+    if (item.stage === 'oven') return item.quantity;
+    return item.stage === 'wash' ? item.washed || 0 : 0;
+  }
+
+  function assignOpeningWash(item) {
+    ask('Identify washed bottles','Save bottles',() => {
+      const wrapper = el('label','Bottle size');
+      const size = el('select');
+      const blank = el('option','Select a size');
+      blank.value = '';
+      blank.disabled = true;
+      blank.selected = true;
+      size.required = true;
+      size.append(blank);
+      for (const value of [100,500]) {
+        const option = el('option',value+' mL');
+        option.value = value;
+        size.append(option);
+      }
+      wrapper.append(size);
+      fields.append(wrapper);
+      const lot = field('Vendor lot ID','vendorLot',{maxLength:100});
+      const count = field('Washed bottles to assign','quantity',{type:'number',min:1,max:item.quantity,step:1});
+      count.value = item.quantity;
+      return () => {
+        if (!requireText(lot,'Enter the vendor lot ID.')) return false;
+        const quantity = count.valueAsNumber;
+        const bottleSize = Number(size.value);
+        if (!Number.isInteger(quantity) || quantity < 1 || quantity > item.quantity || !capacity[bottleSize]) return false;
+        const label = nextWash();
+        records = records.map((record) => record.id === item.id ? {...record,quantity:record.quantity-quantity} : record);
+        records.push({id:label,label,type:'bottle',size:bottleSize,quantity,vendorLot:lot.value.trim(),stage:'oven',labeled:0});
+        save();
+        return true;
+      };
+    });
+  }
+
+  function planLoads(bottles) {
+    const groups = new Map();
+    for (const item of bottles) {
+      const quantity = awaiting(item);
+      if (!quantity) continue;
+      const vendorLot = item.vendorLot || '';
+      const key = JSON.stringify([item.size,vendorLot]);
+      const group = groups.get(key) || {size:item.size,vendorLot,quantity:0};
+      group.quantity += quantity;
+      groups.set(key,group);
+    }
+    const loads = [];
+    for (const {size,vendorLot,quantity} of groups.values()) {
+      for (let remaining = quantity; remaining > 0; remaining -= capacity[size]) {
+        loads.push({size,vendorLot,quantity:Math.min(remaining,capacity[size])});
+      }
+    }
+    return loads;
+  }
+
+  function describe(quantity,size) {
+    return number.format(quantity)+' × '+size+' mL';
+  }
+
+  function washReference(item) {
+    const label = item.originWash || item.label || '';
+    return label ? 'Wash '+label.replace(/^(?:BIN-|WASH-)/,'') : 'Wash record';
+  }
+
+  function linkCycle(load) {
+    const {size,vendorLot} = load;
+    const available = records.filter((item) =>
+      item.type === 'bottle' && item.size === size && awaiting(item) && (item.vendorLot || '') === vendorLot);
+    const max = Math.min(capacity[size],available.reduce((total,item) => total+awaiting(item),0));
+    ask('Link cycle · '+size+' mL','Link cycle',() => {
+      const cop = field('COP ID','cop',{maxLength:100});
+      const loaded = field(size+' mL bottles loaded','loaded',{type:'number',min:1,max,step:1});
+      const lot = field('Vendor lot ID','vendorLot',{maxLength:100,readOnly:Boolean(vendorLot)});
+      loaded.value = load.quantity;
+      lot.value = vendorLot;
+      return () => {
+        if (!requireText(cop,'Enter the COP ID.') || !requireText(lot,'Enter the vendor lot ID.')) return false;
+        const quantity = loaded.valueAsNumber;
+        if (!Number.isInteger(quantity) || quantity < 1 || quantity > max) return false;
+        let remaining = quantity;
+        const deductions = new Map();
+        for (const item of available) {
+          if (!remaining) break;
+          const moved = Math.min(remaining,awaiting(item));
+          deductions.set(item.id,moved);
+          remaining -= moved;
+        }
+        const label = nextWash();
+        records = records.map((item) => removeAtStation(item,'oven',deductions.get(item.id)||0));
+        records.push({id:label,label,type:'bottle',size,quantity,vendorLot:vendorLot||lot.value.trim(),
+          cop:cop.value.trim(),stage:'ready',labeled:0});
+        save();
+        return true;
+      };
+    });
+  }
+
+  function recordID(item,key,label) {
+    ask('Add '+label,'Save',() => {
+      const input = field(label,key,{maxLength:100});
+      return () => {
+        if (!requireText(input,'Enter the '+label+'.')) return false;
+        update(item,{[key]:input.value.trim()});
+        return true;
+      };
+    });
+  }
+
+  function recordCount(item, key, available) {
+    const title = {wash:'Record bottles washed',cap:'Fit caps',seal:'Vacuum seal and label',pack:'Pack'}[key];
+    ask(title,'Save',() => {
+      const sealed = item.sealed || 0;
+      const labeled = item.labeled ?? sealed;
+      const capped = item.capped ?? sealed;
+      if (key === 'seal') {
+        const copy = el('div',undefined,'label-copy');
+        copy.append(el('p','Label the outer second bag with:'),
+          el('p','Manufacturer’s lot ID · '+item.vendorLot),el('p','COP ID · '+item.cop));
+        fields.append(copy);
+      }
+      if (key === 'cap') fields.append(el('p',describe(readyCaps(item.size),item.size)+' dry caps available.','muted'));
+      const input = field('Bottle count','count',{type:'number',min:1,max:available,step:1});
+      input.value = available;
+      return () => {
+        const value = input.valueAsNumber;
+        if (!Number.isInteger(value) || value < 1 || value > available) return false;
+        if (key === 'cap') {
+          if (value > readyCaps(item.size)) return false;
+          useCaps(item.size,value);
+        }
+        const changes = {
+          wash:{washed:(item.washed||0)+value},
+          cap:{capped:capped+value},
+          seal:{labeled:labeled+value,sealed:Math.max(sealed,labeled+value)}
+        };
+        update(item,changes[key]);
+        return true;
+      };
+    });
+  }
+
+  function stationCounts(item) {
+    const sealed = item.sealed || 0;
+    const packed = item.packed || 0;
+    const capped = item.capped ?? sealed;
+    const labeled = item.labeled ?? sealed;
+    const ready = item.stage === 'ready';
+    return {
+      cap:ready ? item.quantity-capped : 0,
+      seal:ready ? capped-labeled : 0,
+      pack:ready ? labeled-packed : 0,
+      packed:ready ? packed : 0
+    };
+  }
+
+
+  function readyCaps(size) {
+    return records.reduce((total,cycle) => total+(cycle.type === 'cap-sterilization' && cycle.dryAt !== undefined
+      ? cycle['caps'+size]-(cycle['used'+size]||0) : 0),0);
+  }
+
+  function useCaps(size,count) {
+    const usedKey = 'used'+size;
+    let remaining = count;
+    records = records.map((cycle) => {
+      if (!remaining || cycle.type !== 'cap-sterilization' || cycle.dryAt === undefined) return cycle;
+      const used = cycle[usedKey] || 0;
+      const amount = Math.min(remaining,cycle['caps'+size]-used);
+      remaining -= amount;
+      return amount ? {...cycle,[usedKey]:used+amount} : cycle;
+    });
+  }
+
+  function stationAction(key,item,count) {
+    if (key === 'cap') {
+      if (!item.cop) return button('Add COP ID',() => recordID(item,'cop','COP ID'));
+      const available = Math.min(count,readyCaps(item.size));
+      return available
+        ? button('Fit caps',() => recordCount(item,key,available))
+        : el('small','Waiting for dry '+item.size+' mL caps','muted');
+    }
+    if (!item.vendorLot) return button('Add vendor lot ID',() => recordID(item,'vendorLot','Vendor lot ID'));
+    if (!item.cop) return button('Add COP ID',() => recordID(item,'cop','COP ID'));
+    return button('Vacuum seal and label',() => recordCount(item,key,count));
+  }
+
+  function packingGroups(entries) {
+    const groups = new Map();
+    for (const entry of entries) {
+      const {item,size} = entry;
+      const bls = item.bls || '';
+      const key = JSON.stringify([size,bls]);
+      const group = groups.get(key) || {size,bls,quantity:0,entries:[]};
+      group.quantity += entry.quantity;
+      group.entries.push(entry);
+      groups.set(key,group);
+    }
+    return [...groups.values()];
+  }
+
+  function allocatePackingCount(entries,quantity,apply) {
+    const changed = new Map();
+    let remaining = quantity;
+    for (const entry of entries) {
+      if (!remaining) break;
+      const count = Math.min(remaining,entry.quantity);
+      changed.set(entry.item.id,apply(entry.item,count));
+      remaining -= count;
+    }
+    records = records.map((item) => changed.get(item.id) || item);
+  }
+
+  function assignBLS(key,group,entries) {
+    const available = entries.reduce((total,entry) => total+entry.quantity,0);
+    ask('Assign BLS · '+group.size+' mL','Assign BLS',() => {
+      const reference = field('BLS ID','bls',{maxLength:100});
+      const input = field('Bottle count','count',{type:'number',min:1,max:available,step:1});
+      input.value = available;
+      return () => {
+        if (!requireText(reference,'Enter the BLS ID.')) return false;
+        const count = input.valueAsNumber;
+        if (!Number.isInteger(count) || count < 1 || count > available) return false;
+        const bls = reference.value.trim().toUpperCase();
+        allocatePackingCount(entries,count,(item,amount) => {
+          if (amount === item.quantity) return {...item,bls};
+          const label = nextWash();
+          records.push({...item,id:label,label,quantity:amount,bls,capped:amount,sealed:amount,
+            labeled:amount,packed:key === 'packed' ? amount : 0});
+          return removeAtStation(item,key,amount);
+        });
+        save();
+        return true;
+      };
+    });
+  }
+
+  function packBLS(group) {
+    ask('Pack '+group.bls+' · '+group.size+' mL','Record packed',() => {
+      const input = field('Bottles to pack (max '+number.format(group.quantity)+')','count',
+        {type:'number',min:1,max:group.quantity,step:1});
+      input.value = group.quantity;
+      return () => {
+        const count = input.valueAsNumber;
+        if (!Number.isInteger(count) || count < 1 || count > group.quantity) return false;
+        allocatePackingCount(group.entries,count,(item,amount) => ({...item,packed:(item.packed||0)+amount}));
+        save();
+        return true;
+      };
+    });
+  }
+
+  function packingRow(key,group) {
+    const row = el('div',undefined,'station-row');
+    row.append(el('strong',describe(group.quantity,group.size)),
+      el('small',group.bls || 'No BLS assigned'));
+    if (!group.bls) {
+      const eligible = key === 'packed' ? group.entries : group.entries.filter(({item}) => item.vendorLot && item.cop);
+      if (eligible.length) row.append(button('Assign BLS',() => assignBLS(key,group,eligible)));
+      for (const {item,quantity} of group.entries) {
+        if (key !== 'pack' || (item.vendorLot && item.cop)) continue;
+        const id = item.vendorLot ? 'COP ID' : 'vendor lot ID';
+        row.append(button('Add '+id+' · '+describe(quantity,group.size),
+          () => recordID(item,item.vendorLot?'cop':'vendorLot',item.vendorLot?'COP ID':'Vendor lot ID')));
+      }
+    } else if (key === 'pack') {
+      row.append(button('Pack',() => packBLS(group)));
+    }
+    return row;
+  }
+
+  function atStation(item,key) {
+    if (key === 'wash') return item.stage === 'wash' ? item.quantity-awaiting(item) : 0;
+    if (key === 'oven') return item.stage === 'cycle' ? item.quantity : awaiting(item);
+    return stationCounts(item)[key];
+  }
+
+  function addStationCount(key,size,quantity) {
+    const label = nextWash();
+    const stage = key === 'wash' ? 'wash' : key === 'oven' ? 'oven' : 'ready';
+    const capped = ['seal','pack','packed'].includes(key) ? quantity : 0;
+    const sealed = ['pack','packed'].includes(key) ? quantity : 0;
+    records = [...records,{id:label,label,type:'bottle',size,quantity,stage,capped,sealed,
+      labeled:sealed,packed:key === 'packed' ? quantity : 0,countAdjustment:true}];
+    save();
+  }
+
+  function removeAtStation(item,key,quantity) {
+    if (!quantity) return item;
+    const result = {...item,quantity:item.quantity-quantity};
+    if (key === 'oven' && item.stage === 'wash') result.washed = awaiting(item)-quantity;
+    if (key === 'seal' || key === 'pack' || key === 'packed') {
+      const sealed = item.sealed || 0;
+      const capped = item.capped ?? sealed;
+      const labeled = item.labeled ?? sealed;
+      result.capped = capped-quantity;
+      result.sealed = key === 'seal' ? Math.min(sealed,result.capped) : sealed-quantity;
+      result.labeled = key === 'seal' ? labeled : labeled-quantity;
+    }
+    if (key === 'packed') result.packed = item.packed-quantity;
+    return result;
+  }
+
+  function setStationCount(key,title,size,value) {
+    if (key === 'cap') return;
+    const matching = records.filter((item) => item.type === 'bottle' && item.size === size && atStation(item,key));
+    const old = matching.reduce((sum,item) => sum+atStation(item,key),0);
+    if (value === old) return;
+    if (value > old) {
+      addStationCount(key,size,value-old);
+      return;
+    }
+    const reduction = old-value;
+    if (value === 0 || matching.length === 1) {
+      const selected = new Set(matching.map((item) => item.id));
+      records = records.map((item) => selected.has(item.id)
+        ? removeAtStation(item,key,value===0?atStation(item,key):reduction) : item);
+      save();
+      return;
+    }
+    ask('Adjust '+title+' · '+size+' mL','Save count',() => {
+      fields.append(el('p','Choose which records to subtract '+number.format(reduction)+' from.','muted'));
+      const choices = matching.map((item) => {
+        const maximum = atStation(item,key);
+        const reference = [washReference(item),item.vendorLot,item.cop,item.bls].filter(Boolean).join(' · ');
+        const input = field(reference+' · '+number.format(maximum)+' available','subtract',
+          {type:'number',min:0,max:maximum,step:1});
+        input.value = 0;
+        return {item,input,maximum};
+      });
+      const first = choices[0].input;
+      for (const {input} of choices) input.addEventListener('input',() => first.setCustomValidity(''));
+      return () => {
+        if (choices.some(({input,maximum}) => !Number.isInteger(input.valueAsNumber) || input.valueAsNumber<0 || input.valueAsNumber>maximum)) return false;
+        const deductions = new Map(choices.map(({item,input}) => [item.id,input.valueAsNumber]));
+        if ([...deductions.values()].reduce((sum,count) => sum+count,0) !== reduction) {
+          first.setCustomValidity('The amounts must add up to '+number.format(reduction)+'.');
+          return first.reportValidity();
+        }
+        records = records.map((item) => removeAtStation(item,key,deductions.get(item.id)||0));
+        save();
+        return true;
+      };
+    });
+    dialog.addEventListener('close',() => render(),{once:true});
+  }
+
+  function stationTile(key,title,entries) {
+    const sizes = {100:0,500:0};
+    let total = 0;
+    for (const {size,quantity} of entries) {
+      total += quantity;
+      if (size) sizes[size] += quantity;
+    }
+    const tile = el('div',undefined,'station');
+    const pile = el('div',undefined,'pile');
+    pile.setAttribute('aria-hidden','true');
+    for (let index=0; index<Math.min(12,Math.ceil(total/20)); index++) pile.append(el('span'));
+    const counts = el('div',undefined,'station-counts');
+    for (const size of [100,500]) {
+      if (key === 'cap') {
+        counts.append(el('small',describe(sizes[size],size)));
+        continue;
+      }
+      const label = el('label');
+      const input = el('input');
+      Object.assign(input,{type:'number',min:0,step:1,max:Math.max(999999,sizes[size]),placeholder:'0',
+        value:sizes[size] ? String(sizes[size]) : ''});
+      input.setAttribute('aria-label',title+' count, '+size+' mL bottles');
+      const commit = () => {
+        if (!input.reportValidity()) return;
+        const next = input.value === '' ? 0 : input.valueAsNumber;
+        if (Number.isInteger(next) && next >= 0) setStationCount(key,title,size,next);
+      };
+      input.addEventListener('change',commit);
+      input.addEventListener('keydown',(event) => {
+        if (event.key === 'Enter') input.blur();
+      });
+      label.append(input,el('span','× '+size+' mL'));
+      counts.append(label);
+    }
+    const totalClass = total > 0 && key !== 'packed' ? 'station-total has-bottles' : 'station-total';
+    tile.append(el('h3',title),pile,el('strong',number.format(total),totalClass),counts);
+    return tile;
+  }
+
+  function detailsFor(key,text,opened) {
+    const details = el('details');
+    details.dataset.station = key;
+    details.open = opened.has(key);
+    details.append(el('summary',text));
+    return details;
+  }
+
+
+  function washQueueCard() {
+    const tile = el('div',undefined,'station wash-start');
+    tile.append(el('h3','Wash queue'),
+      el('strong',describe(washQueueCounts[100],100)),
+      el('strong',describe(washQueueCounts[500],500)),
+      button('New wash cycle',newWash,'primary'));
+    return tile;
+  }
+
+  function firstDryCheck(timestamp) {
+    const eligible = new Date(timestamp+24*60*60*1000);
+    const day = eligible.getDay();
+    if (day === 0 || day === 6) {
+      eligible.setDate(eligible.getDate()+(day === 6 ? 2 : 1));
+      eligible.setHours(0,0,0,0);
+    }
+    return eligible.getTime();
+  }
+
+  function localDateTime(date) {
+    const local = new Date(date.getTime()-date.getTimezoneOffset()*60*1000);
+    return local.toISOString().slice(0,16);
+  }
+
+  function newSterilization() {
+    ask('New sterilization cycle','Record cycle',() => {
+      const date = field('Sterilized at (local time)','sterilizedAt',{type:'datetime-local'});
+      date.value = localDateTime(new Date());
+      const small = field('100 mL caps','caps100',{type:'number',min:0,max:999999,step:1,required:false});
+      const large = field('500 mL caps','caps500',{type:'number',min:0,max:999999,step:1,required:false});
+      small.placeholder = large.placeholder = '0';
+      for (const input of [small,large]) input.addEventListener('input',() => small.setCustomValidity(''));
+      date.addEventListener('input',() => date.setCustomValidity(''));
+      return () => {
+        const caps100 = small.value === '' ? 0 : small.valueAsNumber;
+        const caps500 = large.value === '' ? 0 : large.valueAsNumber;
+        if (!Number.isInteger(caps100) || !Number.isInteger(caps500) || caps100 < 0 || caps500 < 0) return false;
+        if (caps100+caps500 === 0) {
+          small.setCustomValidity('Enter at least one cap.');
+          return small.reportValidity();
+        }
+        const sterilizedAt = new Date(date.value).getTime();
+        if (!Number.isFinite(sterilizedAt) || sterilizedAt > Date.now()) {
+          date.setCustomValidity('Enter the date and time the cycle was completed.');
+          return date.reportValidity();
+        }
+        const sequence = records.filter((item) => item.type === 'cap-sterilization').length+1;
+        records.push({id:'cap-sterilization-'+sequence,type:'cap-sterilization',
+          sterilizedAt,dryEligibleAt:firstDryCheck(sterilizedAt),caps100,caps500});
+        save();
+        return true;
+      };
+    });
+  }
+
+  function capCountLine(cycle) {
+    return describe(cycle.caps100,100)+' · '+describe(cycle.caps500,500);
+  }
+
+  function capsCard(opened) {
+    const tile = el('div',undefined,'station caps-station');
+    const cycles = records.filter((item) => item.type === 'cap-sterilization');
+    const wet = cycles.filter((cycle) => cycle.dryAt === undefined);
+    const summary = (items) => capCountLine(items.reduce((sum,cycle) =>
+      ({caps100:sum.caps100+cycle.caps100,caps500:sum.caps500+cycle.caps500}),{caps100:0,caps500:0}));
+    tile.append(el('h3','Cap sterilization'),
+      el('p','Wet · '+summary(wet),'caps-summary'),
+      el('p','Dry available · '+capCountLine({caps100:readyCaps(100),caps500:readyCaps(500)}),'caps-summary'),
+      button('New sterilization cycle',newSterilization,'primary'));
+    if (!cycles.length) return tile;
+    const details = detailsFor('caps','View '+cycles.length+(cycles.length===1?' cycle':' cycles'),opened);
+    const now = Date.now();
+    for (const cycle of [...cycles].reverse()) {
+      const isDry = cycle.dryAt !== undefined;
+      const row = el('div',undefined,'station-row');
+      row.append(el('strong',capCountLine(cycle)),
+        el('small','Sterilized · '+dateAndTime.format(cycle.sterilizedAt)),
+        el('small',isDry?'Dry · '+dateAndTime.format(cycle.dryAt):'Wet','cap-status'));
+      if (!isDry) {
+        const action = button('Mark dry',() => {
+          if (Date.now() >= cycle.dryEligibleAt) update(cycle,{dryAt:Date.now()});
+        });
+        action.disabled = now < cycle.dryEligibleAt;
+        if (action.disabled) row.append(el('small','Dry check from '+dateAndTime.format(cycle.dryEligibleAt)));
+        row.append(action);
+      }
+      details.append(row);
+    }
+    tile.append(details);
+    return tile;
+  }
+
+  function scheduleDryRefresh() {
+    clearTimeout(dryTimer);
+    const now = Date.now();
+    const next = records.reduce((time,item) => item.type === 'cap-sterilization'
+      && item.dryAt === undefined && item.dryEligibleAt > now ? Math.min(time,item.dryEligibleAt) : time,Infinity);
+    if (Number.isFinite(next)) dryTimer = setTimeout(render,Math.min(next-now,2_147_483_647));
+  }
+
+  function render() {
+    const target = byId('stations');
+    const opened = new Set(Array.from(target.querySelectorAll('details[open]'),(node) => node.dataset.station));
+    const bottles = records.filter((item) => item.type === 'bottle');
+    const loads = planLoads(bottles);
+    const linked = bottles.filter((item) => item.stage === 'cycle');
+    const unfinished = bottles.filter((item) => atStation(item,'wash'));
+    const wash = washQueueCard();
+    if (unfinished.length) {
+      const details = detailsFor('wash','Resume washing',opened);
+      for (const item of unfinished) {
+        const count = item.quantity-awaiting(item);
+        const row = el('div',undefined,'station-row');
+        row.append(el('strong',washReference(item)+' · '+describe(count,item.size)),
+          item.vendorLot ? button('Record bottles washed',() => recordCount(item,'wash',count))
+            : button('Add vendor lot ID',() => recordID(item,'vendorLot','Vendor lot ID')));
+        details.append(row);
+      }
+      wash.append(details);
+    }
+
+    const opening = records.find((item) => item.type === 'opening-washed' && item.quantity > 0);
+    const oven = stationTile('oven','Washed, awaiting oven',opening ? [...loads,...linked,opening] : [...loads,...linked]);
+    if (opening) {
+      const row = el('div',undefined,'station-row');
+      row.append(el('strong',number.format(opening.quantity)+' washed · size and vendor lot needed'),
+        button('Set size and vendor lot',() => assignOpeningWash(opening)));
+      oven.append(row);
+    }
+    if (loads.length || linked.length) {
+      const count = loads.length + new Set(linked.map((item) => item.cop)).size;
+      const cycles = el('section',undefined,'oven-cycles');
+      cycles.setAttribute('aria-labelledby','oven-cycles-title');
+      const heading = el('h4',count+(count===1?' cycle':' cycles'));
+      heading.id = 'oven-cycles-title';
+      cycles.append(heading);
+      for (const load of loads) {
+        const row = el('div',undefined,'station-row');
+        row.append(el('strong',describe(load.quantity,load.size)+' cycle'),
+          el('small',load.vendorLot ? 'Vendor lot ID · '+load.vendorLot : 'Vendor lot ID needed'),
+          button('Link cycle',() => linkCycle(load)));
+        cycles.append(row);
+      }
+      for (const cop of new Set(linked.map((item) => item.cop))) {
+        const row = el('div',undefined,'station-row');
+        row.append(el('strong','Previously linked · '+cop),button('Mark oven complete',() => {
+          records = records.map((item) => item.stage==='cycle'&&item.cop===cop ? {...item,stage:'ready'} : item);
+          save();
+        }));
+        cycles.append(row);
+      }
+      oven.append(cycles);
+    }
+
+
+    const stations = [
+      ['cap',"Depyro’d, ready for cap fit"],['seal','Ready for vacuum seal and label'],
+      ['pack','Ready to pack'],['packed','Packed']
+    ];
+    const tiles = stations.map(([key,title]) => {
+      const entries = bottles.map((item) => ({item,size:item.size,quantity:stationCounts(item)[key]})).filter(({quantity}) => quantity);
+      const tile = stationTile(key,title,entries);
+      if (key === 'cap') {
+        for (const size of [100,500]) {
+          const ready = readyCaps(size);
+          const needed = entries.filter((entry) => entry.size === size).reduce((total,entry) => total+entry.quantity,0);
+          const balance = needed > ready ? ' · short '+number.format(needed-ready)
+            : needed ? ' · enough for current queue' : '';
+          tile.append(el('small',size+' mL · '+number.format(ready)+' dry caps for '+number.format(needed)+' bottles'+balance,'station-caption'));
+        }
+      }
+      if (!entries.length) return tile;
+      if (key === 'pack' || key === 'packed') {
+        const groups = packingGroups(entries);
+        const details = detailsFor(key,'View by BLS and size',opened);
+        for (const group of groups) details.append(packingRow(key,group));
+        tile.append(details);
+        return tile;
+      }
+      const details = detailsFor(key,'View '+entries.length+(entries.length===1?' batch':' batches'),opened);
+      for (const {item,quantity} of entries) {
+        const row = el('div',undefined,'station-row');
+        row.append(el('strong',describe(quantity,item.size)));
+        row.append(el('small',[item.cop,item.vendorLot].filter(Boolean).join(' · ') || washReference(item)));
+        row.append(stationAction(key,item,quantity));
+        details.append(row);
+      }
+      tile.append(details);
+      return tile;
+    });
+    target.replaceChildren(wash,oven,capsCard(opened),...tiles);
+    scheduleDryRefresh();
+  }
+
+  byId('cancel').addEventListener('click', () => dialog.close());
+  dialog.addEventListener('close', () => {
+    if (returnFocus?.isConnected && returnFocus.getClientRects().length) returnFocus.focus();
+    else byId('stations').querySelector('button')?.focus();
+  });
+  byId('entry-form').addEventListener('submit',(event) => {
+    event.preventDefault();
+    if (submitEntry()) dialog.close();
+  });
+  render();
+</script>
+</body>
+</html>
